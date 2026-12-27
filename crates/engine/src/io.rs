@@ -469,14 +469,11 @@ pub fn read_file(path: &str) -> Result<Vec<u8>> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
-    // Write to a temporary file, then rename: a crash never leaves a half-written workbook.
-    let tmp = format!("{path}.sctmp");
-    std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
-        // A write or rename that fails (full disk, the workbook locked by another app) leaves
-        // no temporary file beside the user's workbook.
-        let _ = std::fs::remove_file(&tmp);
-        EngineError::Other(format!("{path}: {e}"))
-    })
+    // Through craft-atomic: the bytes go to a temporary file beside the workbook, are flushed to
+    // the disk, and replace it by a rename, retried while Windows Defender or the indexer holds
+    // the file. A crash or power cut never leaves a half-written or empty workbook, and a save
+    // that fails (full disk, the workbook locked by another app) leaves no temporary file.
+    craft_atomic::atomic_write(std::path::Path::new(path), bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -707,13 +704,19 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let blocked = dir.join("Book1.xlsx");
         std::fs::create_dir(&blocked).unwrap();
+        let names = || {
+            let mut v: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            v.sort();
+            v
+        };
         assert!(write_file(blocked.to_str().unwrap(), b"workbook").is_err());
-        assert!(!dir.join("Book1.xlsx.sctmp").exists(), "the temporary file is removed");
-        // An ordinary save still works and leaves only the workbook.
+        assert_eq!(names(), ["Book1.xlsx"], "the temporary file is removed");
+        // An ordinary save still works, replaces an older file and leaves only the workbook.
         let ok = dir.join("Book2.xlsx");
+        write_file(ok.to_str().unwrap(), b"an older, longer workbook").unwrap();
         write_file(ok.to_str().unwrap(), b"workbook").unwrap();
         assert_eq!(std::fs::read(&ok).unwrap(), b"workbook");
-        assert!(!dir.join("Book2.xlsx.sctmp").exists());
+        assert_eq!(names(), ["Book1.xlsx", "Book2.xlsx"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
