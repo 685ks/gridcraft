@@ -369,6 +369,19 @@ fn spill_into_the_old_area_of_a_blocked_neighbour() {
 }
 
 #[test]
+fn a_new_array_claims_an_area_held_by_a_later_anchor_as_a_full_recalc_does() {
+    // C14 spills over E14; E13, typed later, comes first in row-major order. A full recalc
+    // lays E13 out first and blocks C14; typing E13 used to block E13 instead.
+    let mut t = T::new();
+    t.set("C14", "=SEQUENCE(1,5)");
+    t.set("E13", "=SEQUENCE(3,1)");
+    let typed = [t.get("C14"), t.get("E13"), t.get("E14"), t.get("E15")];
+    assert_eq!(typed, [Value::Error(CellError::Spill), Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)]);
+    t.calc.recalc_all(&mut t.wb);
+    assert_eq!([t.get("C14"), t.get("E13"), t.get("E14"), t.get("E15")], typed);
+}
+
+#[test]
 fn arrays_do_not_spill_in_tables() {
     // Excel: spilled array formulas aren't supported in tables.
     let mut t = T::new();

@@ -1558,6 +1558,35 @@ fn insert(app: &mut SheetApp, ui: &mut Ui) {
     if __k.clicked() {
         act(app, "insert.textBox", json!({}));
     }
+    let wa = big_button(ui, Icon::WordArt, "WordArt", "WordArt", true);
+    control_keytip(app, ui, &wa, "insert.wordArt");
+    egui::Popup::menu(&wa).show(|ui| {
+        let theme = app.session.active().map(|d| d.wb.theme.clone()).unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            ui.set_width(3.0 * 52.0);
+            for (i, (name, fill, outline)) in gridcraft_engine::cmd::insert::WORDART_STYLES.iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(48.0, 44.0), egui::Sense::click());
+                let resp = resp.on_hover_text(*name);
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, 4.0, ui.visuals().widgets.hovered.bg_fill);
+                }
+                let font = egui::FontId::new(30.0, egui::FontFamily::Name(crate::theme::CELL_BOLD.into()));
+                let rgb = |c: &gridcraft_engine::model::Color| c.resolve(&theme).map(crate::theme::color32);
+                if let Some((oc, w)) = outline {
+                    let oc = rgb(oc).unwrap_or(egui::Color32::BLACK);
+                    let d = w.clamp(0.75, 2.0);
+                    for (dx, dy) in [(-d, 0.0), (d, 0.0), (0.0, -d), (0.0, d)] {
+                        ui.painter().text(rect.center() + egui::vec2(dx, dy), egui::Align2::CENTER_CENTER, "A", font.clone(), oc);
+                    }
+                }
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "A", font, rgb(fill).unwrap_or(egui::Color32::BLACK));
+                if resp.clicked() {
+                    act(app, "insert.wordArt", json!({"style": i}));
+                    ui.close();
+                }
+            }
+        });
+    });
     let __k = big_button(ui, Icon::PageLayout, "Header &\nFooter", "Header & Footer", false);
     control_keytip(app, ui, &__k, "dialog:headerFooter");
     if __k.clicked() {
