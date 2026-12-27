@@ -136,6 +136,15 @@ pub fn specs() -> Vec<CommandSpec> {
             s,
             &with(p, "kind", json!("textBox"))
         )),
+        cmd!(
+            "insert.wordArt",
+            "WordArt",
+            ["Insert", "Text"],
+            None,
+            "{style?: 0–5 (WORDART_STYLES; default 0), text?: default \"Your text here\", at?, width?, height?} → {shape}: a text box with no fill or outline whose text is large, bold, filled and outlined in the style's colours",
+            has_doc,
+            insert_word_art
+        ),
         cmd!("shape.setText", "Edit Text Box", [], None, "{id: textBox id, text: string}", has_doc, shape_set_text),
         cmd!("object.delete", "Delete Object", [], None, "{kind: chart|image|shape, id}", has_doc, delete_object),
         cmd!("object.move", "Move Object", [], None, "{kind: chart|image|shape, id, at?: \"C3\", dx?, dy?, width?, height?}", has_doc, move_object),
@@ -1059,6 +1068,71 @@ fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// GridCraft's WordArt gallery (our own styles): name, text fill and text outline (colour, width in
+/// points). Theme colours follow the workbook's theme.
+pub const WORDART_STYLES: [(&str, Color, Option<(Color, f32)>); 6] = [
+    ("Fill: Accent 1", Color::Theme(4, 0), None),
+    ("Fill: Text 1", Color::Theme(1, 0), None),
+    ("Fill: White; Outline: Accent 1", Color::Theme(0, 0), Some((Color::Theme(4, 0), 1.5))),
+    ("Fill: Accent 2; Outline: Text 1", Color::Theme(5, 0), Some((Color::Theme(1, 0), 0.75))),
+    ("Fill: Accent 4; Outline: Accent 4, darker", Color::Theme(7, 0), Some((Color::Theme(7, -500), 1.0))),
+    ("Fill: Gray; Outline: Text 1", Color::Theme(0, -350), Some((Color::Theme(1, 0), 1.0))),
+];
+
+/// Insert › WordArt: a text box with no fill or outline and big, bold text in a gallery style.
+fn insert_word_art(s: &mut Session, p: &Json) -> Result<Json> {
+    let style = match p.get("style") {
+        None | Some(Json::Null) => 0,
+        Some(v) => v
+            .as_u64()
+            .and_then(|i| usize::try_from(i).ok())
+            .filter(|i| *i < WORDART_STYLES.len())
+            .ok_or_else(|| bad("insert.wordArt", "`style` must be 0–5"))?,
+    };
+    let (_, fill, outline) = WORDART_STYLES.get(style).copied().ok_or_else(|| bad("insert.wordArt", "`style` must be 0–5"))?;
+    let text = str_param(p, "text").unwrap_or("Your text here");
+    if text.chars().nth(SHAPE_TEXT_MAX_CHARS).is_some() {
+        return Err(bad("insert.wordArt", "`text` is longer than 32,767 characters"));
+    }
+    let size = |key: &str, default: f64| f64_param(p, key).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(default).clamp(1.0, 4000.0) as f32;
+    let d = s.doc()?;
+    if d.wb.active().is_some_and(|sh| sh.is_protected()) {
+        return Err(EngineError::Other(PROTECTED.into()));
+    }
+    let id = d.wb.next_object_id();
+    let at = cell_param(s, p, "at")?.unwrap_or(d.selection.active);
+    let shape = Shape {
+        id,
+        kind: ShapeKind::TextBox,
+        anchor: Anchor {
+            cell: at,
+            dx: 0.0,
+            dy: 0.0,
+            width: size("width", 360.0),
+            height: size("height", 72.0),
+            mode: anchor_mode_param(p).unwrap_or_default(),
+        },
+        fill: Color::Auto,
+        line: Color::Auto,
+        text: text.into(),
+        format: ShapeFormat {
+            no_line: true,
+            font_size: Some(36.0),
+            bold: true,
+            text_color: Some(fill),
+            text_outline: outline,
+            align: Some(ShapeTextAlign::Center),
+            anchor: Some(ShapeTextAnchor::Middle),
+            ..Default::default()
+        },
+    };
+    let sheet = d.wb.active_sheet;
+    edit(s, |cx| {
+        cx.sheet_mut(sheet)?.shapes.push(shape);
+        Ok(json!({"shape": id}))
+    })
+}
+
 /// A text box holds at most as many characters as a cell.
 const SHAPE_TEXT_MAX_CHARS: usize = 32_767;
 
@@ -1539,6 +1613,31 @@ fn insert_icon(s: &mut Session, p: &Json) -> Result<Json> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_art_is_a_styled_text_box_without_fill_or_outline() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let id = s.execute("insert.wordArt", json!({"style": 2, "at": "B3"})).unwrap()["shape"].as_u64().unwrap() as u32;
+        let shape = s.doc().unwrap().wb.active().unwrap().shapes.iter().find(|sh| sh.id == id).unwrap().clone();
+        assert_eq!(shape.kind, ShapeKind::TextBox);
+        assert_eq!(shape.text, "Your text here");
+        assert_eq!(shape.fill, Color::Auto, "no box fill");
+        assert!(shape.format.no_line, "no box outline");
+        assert!(shape.format.bold);
+        assert_eq!(shape.format.font_size, Some(36.0));
+        assert_eq!(shape.format.text_color, Some(WORDART_STYLES[2].1));
+        assert_eq!(shape.format.text_outline, WORDART_STYLES[2].2);
+        assert_eq!(shape.anchor.cell, CellRef::parse("B3").unwrap());
+        // One undo step, and the text is editable like any text box.
+        s.execute("shape.setText", json!({"id": id, "text": "Sales 2027"})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(s.doc().unwrap().wb.active().unwrap().shapes.is_empty());
+        for bad in [json!({"style": 6}), json!({"style": -1}), json!({"style": "x"})] {
+            assert!(s.execute("insert.wordArt", bad.clone()).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn manage_rules_delete_then_move() {

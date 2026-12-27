@@ -436,8 +436,9 @@ impl<'a> PassHost<'a> {
 }
 
 /// Whether an array result at `k` can't spill: it is in a table, or its area runs off the sheet,
-/// overlaps merged cells, holds other cells, or another formula's spill (unless that formula is
-/// recalculated in this pass, and so may spill elsewhere now).
+/// overlaps merged cells, holds other cells, or the spill of a formula earlier in row-major order
+/// (unless that formula is recalculated in this pass, and so may spill elsewhere now). A later
+/// formula's spill gives way, as in a full recalc, which lays areas out in row-major order.
 fn spill_blocked(host: &PassHost<'_>, (sheet, anchor): Key, a: &Array) -> bool {
     let Some(sh) = host.wb.sheet(sheet) else { return false };
     let end =
@@ -446,7 +447,10 @@ fn spill_blocked(host: &PassHost<'_>, (sheet, anchor): Key, a: &Array) -> bool {
     let own = sh.spill_ranges.get(&anchor);
     let spilled_over = |c: CellRef| {
         !own.is_some_and(|o| o.contains(c))
-            && sh.spill_ranges.iter().any(|(o, r)| *o != anchor && r.contains(c) && !host.exprs.contains_key(&(sheet, *o)))
+            && sh.spill_ranges.iter().any(|(o, r)| {
+                // A later anchor's area goes to this one when the pass writes results back.
+                *o != anchor && r.contains(c) && !host.exprs.contains_key(&(sheet, *o)) && (o.row, o.col) < (anchor.row, anchor.col)
+            })
     };
     end.row >= gridcraft_core::MAX_ROWS
         || end.col >= gridcraft_core::MAX_COLS
@@ -997,18 +1001,24 @@ impl Calc {
                     cell.value = v;
                 }
             }
+            // Every recalculated anchor gives up its old area before any lays out its new one, so
+            // the areas are claimed in row-major order, as a full recalc claims them.
+            let mut olds: HashMap<Key, RangeRef> = HashMap::default();
             for k in &dirty {
-                let new = spills.get(k);
                 let Some(sheet) = wb.sheet_mut(k.0) else { continue };
-                let old = sheet.spill_ranges.get(&k.1).copied();
-                if old.is_none() && new.is_none() {
-                    continue;
-                }
-                if let Some(r) = old {
+                if let Some(r) = sheet.spill_ranges.remove(&k.1) {
                     for c in r.iter() {
                         sheet.spill.remove(&c);
                     }
-                    sheet.spill_ranges.remove(&k.1);
+                    olds.insert(*k, r);
+                }
+            }
+            for k in &dirty {
+                let new = spills.get(k);
+                let Some(sheet) = wb.sheet_mut(k.0) else { continue };
+                let old = olds.get(k).copied();
+                if old.is_none() && new.is_none() {
+                    continue;
                 }
                 let mut changed_range = old;
                 if let Some(arr) = new {
@@ -1022,6 +1032,19 @@ impl Calc {
                     if blocked {
                         if let Some(cell) = sheet.cells.get_mut(k.1) {
                             cell.value = Value::Error(CellError::Spill);
+                        }
+                        // An area held by an anchor that comes later in row-major order and wasn't
+                        // recalculated here goes to this one, as in a full recalc: both are
+                        // evaluated again, and the later one is then blocked.
+                        let later: Vec<CellRef> = sheet
+                            .spill_ranges
+                            .iter()
+                            .filter(|(o, r)| r.intersects(&range) && (o.row, o.col) > (k.1.row, k.1.col) && !olds.contains_key(&(k.0, **o)))
+                            .map(|(o, _)| *o)
+                            .collect();
+                        if !later.is_empty() {
+                            spill_changes.push(*k);
+                            spill_changes.extend(later.into_iter().map(|o| (k.0, o)));
                         }
                     } else {
                         for (i, c) in range.iter().enumerate() {

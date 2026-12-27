@@ -78,6 +78,7 @@ pub enum Icon {
     Comment,
     Note,
     TextBox,
+    WordArt,
     Symbol,
     Sparkline,
     Checkbox,
@@ -521,6 +522,13 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, c: Color32) {
         Icon::TextBox => {
             g.rect(2.0, 3.0, 12.0, 10.0, None, Some(c));
             g.text(8.0, 8.0, "A", 8.0, c, false, false);
+        }
+        Icon::WordArt => {
+            // A big bold letter with a coloured fill and a dark outline (original).
+            for (dx, dy) in [(-0.6, 0.0), (0.6, 0.0), (0.0, -0.6), (0.0, 0.6)] {
+                g.text(8.0 + dx, 8.0 + dy, "A", 14.0, c, true, false);
+            }
+            g.text(8.0, 8.0, "A", 14.0, BLUE, true, false);
         }
         Icon::Symbol => g.text(8.0, 8.0, "Ω", 12.0, c, false, false),
         Icon::Function => g.text(8.0, 8.0, "fx", 11.0, c, false, true),
