@@ -3344,3 +3344,24 @@ fn csv_as_text_keeps_identifier_columns_as_written() {
     let saved = s.execute("file.saveBytes", json!({"format": "csv"})).unwrap();
     assert_eq!(crate::io::base64_decode(saved["base64"].as_str().unwrap()).unwrap(), csv.replace('\n', "\r\n").as_bytes());
 }
+
+/// A filter applied to a table is saved with the table. The sheet filter that holds it in the app
+/// isn't written beside an overlapping table, so the saved table had no criteria: its rows came
+/// back hidden but unfiltered, and SUBTOTAL over them changed after reopening (found by the
+/// command-sequence fuzz, seed 30).
+#[test]
+fn a_filter_on_a_table_survives_save_and_reopen() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "B1", "values": [["Region", "Q1"], ["North", 10], ["South", 20], ["East", 30]]})).unwrap();
+    s.execute("insert.table", json!({"range": "B1:C4", "header": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "C6", "input": "=SUBTOTAL(9,C2:C4)"})).unwrap();
+    s.execute("selection.set", json!({"cell": "C2"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "C", "top": {"count": 1}})).unwrap();
+    assert_eq!(v(&s, "C6"), Value::Number(30.0));
+    reopen(&mut s);
+    let sh = s.active().unwrap().wb.active().unwrap();
+    assert!(sh.is_row_filtered(1) && sh.is_row_filtered(2) && !sh.is_row_hidden(3), "North and South stay filtered out");
+    assert_eq!(sh.tables[0].filter.len(), 1, "{:?}", sh.tables[0].filter);
+    assert_eq!(sh.tables[0].filter[0].0, 1, "the criterion is on the table's second column");
+    assert_eq!(v(&s, "C6"), Value::Number(30.0));
+}
